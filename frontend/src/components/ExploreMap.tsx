@@ -430,13 +430,21 @@ export function ExploreMap({
         <StatusMessage className="rounded-md border border-red-200 bg-red-50 p-3 text-red-700" message={trailsError} role="alert" />
       ) : null}
 
-      <div
-        ref={containerRef}
-        role="region"
-        aria-label="Nearby trails map"
-        aria-describedby="map-explore-instructions"
-        className="h-[min(50vh,20rem)] w-full min-h-[220px] rounded-lg border border-borderSubtle sm:h-80 md:h-[32rem]"
-      />
+      <div className="relative">
+        <div
+          ref={containerRef}
+          role="region"
+          aria-label="Nearby trails map"
+          aria-describedby="map-explore-instructions"
+          className="h-[min(50vh,20rem)] w-full min-h-[220px] rounded-lg border border-borderSubtle sm:h-80 md:h-[32rem]"
+        />
+        {mapReady && trailsLoading ? (
+          <div
+            aria-hidden
+            className="pointer-events-none absolute inset-0 animate-pulse rounded-lg bg-appText/10"
+          />
+        ) : null}
+      </div>
 
       {selectedTrail ? (
         <div className="flex flex-col gap-3 rounded-lg border border-borderSubtle bg-[#f2f6f5] p-3 sm:flex-row sm:items-center sm:justify-between">

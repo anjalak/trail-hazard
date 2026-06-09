@@ -1,3 +1,4 @@
+import { bucketVariables, fetchGraphQLUpstream, getGraphqlUpstreamUrl } from "@/lib/graphqlUpstream";
 import { Trail, TrailConditions } from "@/types";
 
 type TrailFilters = {
@@ -23,43 +24,21 @@ function dedupeTrailsForUi(trails: Trail[]): Trail[] {
   return out;
 }
 
-const endpoint = process.env.NEXT_PUBLIC_GRAPHQL_URL ?? "http://localhost:8000/graphql";
-
 function _fetchHint(): string {
+  const upstream = getGraphqlUpstreamUrl();
   const parts: string[] = [];
-  if (!endpoint.includes("/graphql")) {
-    parts.push(
-      `NEXT_PUBLIC_GRAPHQL_URL should end with /graphql (e.g. https://trailintel-api.onrender.com/graphql).`
-    );
+  if (!upstream.includes("/graphql")) {
+    parts.push(`GRAPHQL_UPSTREAM_URL should end with /graphql (e.g. https://trailintel-api.onrender.com/graphql).`);
   }
-  if (typeof window !== "undefined" && window.location.origin.startsWith("https://")) {
-    parts.push(
-      `From a browser, "Failed to fetch" often means CORS: on Render set CORS_ALLOW_ORIGINS to include ${window.location.origin} (comma-separated for multiple Vercel preview URLs).`
-    );
+  if (typeof window !== "undefined") {
+    parts.push(`Browser reads go through /api/graphql on this site. Check Vercel deploy logs if that route returns 502.`);
+  } else if (!process.env.GRAPHQL_UPSTREAM_URL) {
+    parts.push(`Set GRAPHQL_UPSTREAM_URL on Vercel for server-side trail page fetches.`);
   }
   return parts.length ? ` ${parts.join(" ")}` : "";
 }
 
-async function executeGraphQL<T>(query: string, variables?: Record<string, unknown>): Promise<T> {
-  let response: Response;
-  try {
-    response = await fetch(endpoint, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ query, variables }),
-      cache: "no-store"
-    });
-  } catch {
-    throw new Error(
-      `Failed to reach GraphQL endpoint at ${endpoint}. Update NEXT_PUBLIC_GRAPHQL_URL (Vercel: Environment → Production Preview).${_fetchHint()}`
-    );
-  }
-
-  if (!response.ok) {
-    throw new Error(`GraphQL request failed: ${response.status}`);
-  }
-
-  const payload = (await response.json()) as { data?: T; errors?: { message: string }[] };
+function parseGraphQLPayload<T>(payload: { data?: T; errors?: { message: string }[] }): T {
   if (payload.errors?.length) {
     throw new Error(payload.errors.map((err) => err.message).join(", "));
   }
@@ -67,6 +46,44 @@ async function executeGraphQL<T>(query: string, variables?: Record<string, unkno
     throw new Error("GraphQL response did not include data.");
   }
   return payload.data;
+}
+
+async function executeGraphQLServer<T>(query: string, variables?: Record<string, unknown>): Promise<T> {
+  try {
+    const payload = await fetchGraphQLUpstream(query, bucketVariables(variables));
+    return parseGraphQLPayload<T>(payload as { data?: T; errors?: { message: string }[] });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "GraphQL request failed";
+    throw new Error(`${message}${_fetchHint()}`);
+  }
+}
+
+async function executeGraphQLClient<T>(query: string, variables?: Record<string, unknown>): Promise<T> {
+  let response: Response;
+  try {
+    response = await fetch("/api/graphql", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ query, variables }),
+      cache: "no-store"
+    });
+  } catch {
+    throw new Error(`Failed to reach /api/graphql.${_fetchHint()}`);
+  }
+
+  if (!response.ok) {
+    throw new Error(`GraphQL request failed: ${response.status}`);
+  }
+
+  const payload = (await response.json()) as { data?: T; errors?: { message: string }[] };
+  return parseGraphQLPayload(payload);
+}
+
+async function executeGraphQL<T>(query: string, variables?: Record<string, unknown>): Promise<T> {
+  if (typeof window === "undefined") {
+    return executeGraphQLServer<T>(query, variables);
+  }
+  return executeGraphQLClient<T>(query, variables);
 }
 
 export async function searchTrailsByName(query: string, filters?: TrailFilters): Promise<Trail[]> {
