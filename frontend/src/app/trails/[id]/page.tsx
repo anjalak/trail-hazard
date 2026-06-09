@@ -1,8 +1,13 @@
+import { Suspense } from "react";
+
 import { AppLinkButton } from "@/components/AppLinkButton";
 import { HazardBadge } from "@/components/HazardBadge";
 import { SectionCard } from "@/components/SectionCard";
 import { StatusMessage } from "@/components/StatusMessage";
-import { getNearbyTrails, getTrailConditions } from "@/lib/graphql";
+import { TrailNearbyFallback, TrailNearbyFallbackSkeleton } from "@/components/TrailNearbyFallback";
+import { getTrailConditions } from "@/lib/graphql";
+
+export const revalidate = 60;
 
 type TrailPageProps = {
   params: { id: string };
@@ -35,8 +40,6 @@ export default async function TrailPage({ params }: TrailPageProps) {
   }
 
   const shouldLoadNearby = !conditions.has_recent_info && conditions.lat != null && conditions.lng != null;
-  const nearbyFallback = shouldLoadNearby ? await getNearbyTrails(conditions.lat!, conditions.lng!, 25) : [];
-  const nearbyHikes = nearbyFallback.filter((trail) => trail.id !== trailId).slice(0, 5);
   const locationParts = [
     conditions.location?.park_name,
     conditions.location?.city,
@@ -147,35 +150,10 @@ export default async function TrailPage({ params }: TrailPageProps) {
         </SectionCard>
       ) : null}
 
-      {!conditions.has_recent_info ? (
-        <SectionCard labelledBy="trail-no-recent-info-heading" className="space-y-3">
-          <h2 id="trail-no-recent-info-heading" className="text-2xl text-appText">
-            No recent info for this hike
-          </h2>
-          <StatusMessage
-            message="We do not have fresh hazard signals for this trail yet. Check nearby hikes for relative conditions."
-            tone="muted"
-          />
-          {nearbyHikes.length ? (
-            <ul className="space-y-2">
-              {nearbyHikes.map((trail) => (
-                <li key={trail.id} className="rounded-md border border-borderSubtle bg-[#f2f6f5] p-3 text-sm">
-                  <a href={`/trails/${trail.id}`} className="font-medium text-appText underline">
-                    {trail.name}
-                  </a>
-                  <p className="mt-1 text-[#5c6766]">
-                    {trail.location?.city ?? "Unknown city"}, {trail.location?.state_code ?? "Unknown state"}
-                  </p>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <StatusMessage message="No nearby hikes available from this location yet." tone="muted" />
-          )}
-          <AppLinkButton href="/explore" variant="primary">
-            See nearby hikes on map
-          </AppLinkButton>
-        </SectionCard>
+      {shouldLoadNearby ? (
+        <Suspense fallback={<TrailNearbyFallbackSkeleton />}>
+          <TrailNearbyFallback trailId={trailId} lat={conditions.lat!} lng={conditions.lng!} />
+        </Suspense>
       ) : null}
 
       <SectionCard labelledBy="trail-reports-status-heading" className="space-y-2">

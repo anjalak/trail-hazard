@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import React from "react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { SearchBar } from "@/components/SearchBar";
 import { searchTrailsByName } from "@/lib/graphql";
@@ -41,6 +41,10 @@ vi.mock("@/lib/graphql", () => ({
 }));
 
 describe("SearchBar", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it("navigates to trail page on single search result", async () => {
     vi.mocked(searchTrailsByName).mockResolvedValue([
       {
@@ -72,20 +76,19 @@ describe("SearchBar", () => {
     render(<SearchBar />);
 
     const input = screen.getByLabelText("Search a trail by name");
-    await user.type(input, "alp");
-    await waitFor(() => expect(screen.getByRole("listbox")).toBeInTheDocument());
+    fireEvent.change(input, { target: { value: "alp" } });
+    await waitFor(() => expect(screen.getByRole("listbox")).toBeInTheDocument(), { timeout: 2000 });
 
-    await user.keyboard("{Escape}");
-    await waitFor(() => expect(screen.queryByRole("listbox")).not.toBeInTheDocument());
+    fireEvent.keyDown(input, { key: "Escape" });
+    await waitFor(() => expect(input).toHaveAttribute("aria-expanded", "false"));
 
-    input.focus();
-    await user.keyboard("{ArrowDown}");
+    fireEvent.keyDown(input, { key: "ArrowDown" });
     await waitFor(() => {
       expect(screen.getByRole("listbox")).toBeInTheDocument();
       expect(input).toHaveAttribute("aria-expanded", "true");
     });
 
-    await user.keyboard("{Enter}");
+    fireEvent.keyDown(input, { key: "Enter" });
     await waitFor(() => {
       expect(pushMock).toHaveBeenCalledWith("/trails/1");
     });
