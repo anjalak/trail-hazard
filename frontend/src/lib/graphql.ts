@@ -1,3 +1,4 @@
+import { bucketVariables, fetchGraphQLUpstream, getGraphqlUpstreamUrl } from "@/lib/graphqlUpstream";
 import { Trail, TrailConditions } from "@/types";
 
 type TrailFilters = {
@@ -23,43 +24,21 @@ function dedupeTrailsForUi(trails: Trail[]): Trail[] {
   return out;
 }
 
-const endpoint = process.env.NEXT_PUBLIC_GRAPHQL_URL ?? "http://localhost:8000/graphql";
-
 function _fetchHint(): string {
+  const upstream = getGraphqlUpstreamUrl();
   const parts: string[] = [];
-  if (!endpoint.includes("/graphql")) {
-    parts.push(
-      `NEXT_PUBLIC_GRAPHQL_URL should end with /graphql (e.g. https://trailintel-api.onrender.com/graphql).`
-    );
+  if (!upstream.includes("/graphql")) {
+    parts.push(`GRAPHQL_UPSTREAM_URL should end with /graphql (e.g. https://trailintel-api.onrender.com/graphql).`);
   }
-  if (typeof window !== "undefined" && window.location.origin.startsWith("https://")) {
-    parts.push(
-      `From a browser, "Failed to fetch" often means CORS: on Render set CORS_ALLOW_ORIGINS to include ${window.location.origin} (comma-separated for multiple Vercel preview URLs).`
-    );
+  if (typeof window !== "undefined") {
+    parts.push(`Browser reads go through /api/graphql on this site. Check Vercel deploy logs if that route returns 502.`);
+  } else if (!process.env.GRAPHQL_UPSTREAM_URL) {
+    parts.push(`Set GRAPHQL_UPSTREAM_URL on Vercel for server-side trail page fetches.`);
   }
   return parts.length ? ` ${parts.join(" ")}` : "";
 }
 
-async function executeGraphQL<T>(query: string, variables?: Record<string, unknown>): Promise<T> {
-  let response: Response;
-  try {
-    response = await fetch(endpoint, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ query, variables }),
-      cache: "no-store"
-    });
-  } catch {
-    throw new Error(
-      `Failed to reach GraphQL endpoint at ${endpoint}. Update NEXT_PUBLIC_GRAPHQL_URL (Vercel: Environment → Production Preview).${_fetchHint()}`
-    );
-  }
-
-  if (!response.ok) {
-    throw new Error(`GraphQL request failed: ${response.status}`);
-  }
-
-  const payload = (await response.json()) as { data?: T; errors?: { message: string }[] };
+function parseGraphQLPayload<T>(payload: { data?: T; errors?: { message: string }[] }): T {
   if (payload.errors?.length) {
     throw new Error(payload.errors.map((err) => err.message).join(", "));
   }
@@ -67,6 +46,44 @@ async function executeGraphQL<T>(query: string, variables?: Record<string, unkno
     throw new Error("GraphQL response did not include data.");
   }
   return payload.data;
+}
+
+async function executeGraphQLServer<T>(query: string, variables?: Record<string, unknown>): Promise<T> {
+  try {
+    const payload = await fetchGraphQLUpstream(query, bucketVariables(variables));
+    return parseGraphQLPayload<T>(payload as { data?: T; errors?: { message: string }[] });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "GraphQL request failed";
+    throw new Error(`${message}${_fetchHint()}`);
+  }
+}
+
+async function executeGraphQLClient<T>(query: string, variables?: Record<string, unknown>): Promise<T> {
+  let response: Response;
+  try {
+    response = await fetch("/api/graphql", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ query, variables }),
+      cache: "no-store"
+    });
+  } catch {
+    throw new Error(`Failed to reach /api/graphql.${_fetchHint()}`);
+  }
+
+  if (!response.ok) {
+    throw new Error(`GraphQL request failed: ${response.status}`);
+  }
+
+  const payload = (await response.json()) as { data?: T; errors?: { message: string }[] };
+  return parseGraphQLPayload(payload);
+}
+
+async function executeGraphQL<T>(query: string, variables?: Record<string, unknown>): Promise<T> {
+  if (typeof window === "undefined") {
+    return executeGraphQLServer<T>(query, variables);
+  }
+  return executeGraphQLClient<T>(query, variables);
 }
 
 export async function searchTrailsByName(query: string, filters?: TrailFilters): Promise<Trail[]> {
@@ -165,6 +182,11 @@ export async function getTrailConditions(trailId: number): Promise<TrailConditio
         region
         lat
         lng
+        difficulty
+        lengthKm
+        elevationGainM
+        estimatedTimeHours
+        geometryQuality
         location {
           stateCode
           city
@@ -189,6 +211,45 @@ export async function getTrailConditions(trailId: number): Promise<TrailConditio
         }
         recentHazardCount
         hasRecentInfo
+        seasonalIntel {
+          month
+          wildlifeAlerts
+          plantWarnings
+          gearRecommendations
+          avgTempC
+          avgSnowpackCm
+        }
+        terrain {
+          elevationGainM
+          maxGradePct
+          steepestSegmentSummary
+          estimatedTimeHours
+          source
+          computedAt
+          elevationProfile {
+            index
+            distanceRatio
+            elevationM
+          }
+        }
+        nature {
+          source
+          fetchedAt
+          disclaimer
+          species {
+            name
+            scientificName
+            iconicTaxon
+            observationCount
+          }
+        }
+        parkContext {
+          parkCode
+          fullName
+          description
+          url
+          activities
+        }
         recentReports {
           id
           conditionTags
@@ -201,6 +262,19 @@ export async function getTrailConditions(trailId: number): Promise<TrailConditio
           summary
           temperatureC
           windKph
+          apparentTemperatureC
+          relativeHumidityPct
+          precipitationMm
+          uvIndexMax
+          weatherCode
+          guidance {
+            windLabel
+            windAdvice
+            comfortSummary
+            rainSummary
+            gearRecommendations
+            alerts
+          }
           fetchedAt
           expiresAt
         }
@@ -214,6 +288,11 @@ export async function getTrailConditions(trailId: number): Promise<TrailConditio
     region: string;
     lat?: number | null;
     lng?: number | null;
+    difficulty: string;
+    lengthKm: number;
+    elevationGainM: number;
+    estimatedTimeHours?: number | null;
+    geometryQuality?: string | null;
     location?: {
       stateCode: string;
       city?: string | null;
@@ -234,12 +313,60 @@ export async function getTrailConditions(trailId: number): Promise<TrailConditio
     }[];
     recentHazardCount: number;
     hasRecentInfo: boolean;
+    seasonalIntel?: {
+      month: number;
+      wildlifeAlerts: string;
+      plantWarnings: string;
+      gearRecommendations: string[];
+      avgTempC: number;
+      avgSnowpackCm: number;
+    } | null;
+    terrain?: {
+      elevationGainM: number;
+      maxGradePct: number;
+      steepestSegmentSummary?: string | null;
+      estimatedTimeHours?: number | null;
+      source: string;
+      computedAt: string;
+      elevationProfile: { index: number; distanceRatio: number; elevationM: number }[];
+    } | null;
+    nature?: {
+      source: string;
+      fetchedAt: string;
+      disclaimer: string;
+      species: {
+        name: string;
+        scientificName?: string | null;
+        iconicTaxon?: string | null;
+        observationCount: number;
+      }[];
+    } | null;
+    parkContext?: {
+      parkCode: string;
+      fullName?: string | null;
+      description?: string | null;
+      url?: string | null;
+      activities: string[];
+    } | null;
     recentReports: { id: number; conditionTags: string[]; notes?: string; reporterName?: string; upvotes: number }[];
     weatherSnapshot?: {
       provider: string;
       summary: string;
       temperatureC?: number | null;
       windKph?: number | null;
+      apparentTemperatureC?: number | null;
+      relativeHumidityPct?: number | null;
+      precipitationMm?: number | null;
+      uvIndexMax?: number | null;
+      weatherCode?: number | null;
+      guidance?: {
+        windLabel: string;
+        windAdvice: string;
+        comfortSummary: string;
+        rainSummary: string;
+        gearRecommendations: string[];
+        alerts: string[];
+      } | null;
       fetchedAt: string;
       expiresAt: string;
     } | null;
@@ -256,6 +383,11 @@ export async function getTrailConditions(trailId: number): Promise<TrailConditio
     region: raw.region,
     lat: raw.lat,
     lng: raw.lng,
+    difficulty: raw.difficulty,
+    length_km: raw.lengthKm,
+    elevation_gain_m: raw.elevationGainM,
+    estimated_time_hours: raw.estimatedTimeHours,
+    geometry_quality: raw.geometryQuality,
     location: raw.location
       ? {
           state_code: raw.location.stateCode,
@@ -282,6 +414,53 @@ export async function getTrailConditions(trailId: number): Promise<TrailConditio
     })),
     recent_hazard_count: raw.recentHazardCount,
     has_recent_info: raw.hasRecentInfo,
+    seasonal_intel: raw.seasonalIntel
+      ? {
+          month: raw.seasonalIntel.month,
+          wildlife_alerts: raw.seasonalIntel.wildlifeAlerts,
+          plant_warnings: raw.seasonalIntel.plantWarnings,
+          gear_recommendations: raw.seasonalIntel.gearRecommendations,
+          avg_temp_c: raw.seasonalIntel.avgTempC,
+          avg_snowpack_cm: raw.seasonalIntel.avgSnowpackCm
+        }
+      : null,
+    terrain: raw.terrain
+      ? {
+          elevation_gain_m: raw.terrain.elevationGainM,
+          max_grade_pct: raw.terrain.maxGradePct,
+          steepest_segment_summary: raw.terrain.steepestSegmentSummary,
+          estimated_time_hours: raw.terrain.estimatedTimeHours,
+          source: raw.terrain.source,
+          computed_at: raw.terrain.computedAt,
+          elevation_profile: raw.terrain.elevationProfile.map((point) => ({
+            index: point.index,
+            distance_ratio: point.distanceRatio,
+            elevation_m: point.elevationM
+          }))
+        }
+      : null,
+    nature: raw.nature
+      ? {
+          source: raw.nature.source,
+          fetched_at: raw.nature.fetchedAt,
+          disclaimer: raw.nature.disclaimer,
+          species: raw.nature.species.map((species) => ({
+            name: species.name,
+            scientific_name: species.scientificName,
+            iconic_taxon: species.iconicTaxon,
+            observation_count: species.observationCount
+          }))
+        }
+      : null,
+    park_context: raw.parkContext
+      ? {
+          park_code: raw.parkContext.parkCode,
+          full_name: raw.parkContext.fullName,
+          description: raw.parkContext.description,
+          url: raw.parkContext.url,
+          activities: raw.parkContext.activities
+        }
+      : null,
     recent_reports: raw.recentReports.map((report) => ({
       id: report.id,
       condition_tags: report.conditionTags,
@@ -295,6 +474,21 @@ export async function getTrailConditions(trailId: number): Promise<TrailConditio
           summary: raw.weatherSnapshot.summary,
           temperature_c: raw.weatherSnapshot.temperatureC,
           wind_kph: raw.weatherSnapshot.windKph,
+          apparent_temperature_c: raw.weatherSnapshot.apparentTemperatureC,
+          relative_humidity_pct: raw.weatherSnapshot.relativeHumidityPct,
+          precipitation_mm: raw.weatherSnapshot.precipitationMm,
+          uv_index_max: raw.weatherSnapshot.uvIndexMax,
+          weather_code: raw.weatherSnapshot.weatherCode,
+          guidance: raw.weatherSnapshot.guidance
+            ? {
+                wind_label: raw.weatherSnapshot.guidance.windLabel,
+                wind_advice: raw.weatherSnapshot.guidance.windAdvice,
+                comfort_summary: raw.weatherSnapshot.guidance.comfortSummary,
+                rain_summary: raw.weatherSnapshot.guidance.rainSummary,
+                gear_recommendations: raw.weatherSnapshot.guidance.gearRecommendations,
+                alerts: raw.weatherSnapshot.guidance.alerts
+              }
+            : null,
           fetched_at: raw.weatherSnapshot.fetchedAt,
           expires_at: raw.weatherSnapshot.expiresAt
         }

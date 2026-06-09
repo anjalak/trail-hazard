@@ -1,10 +1,11 @@
 "use client";
 
-import { FormEvent, KeyboardEvent, useMemo, useState } from "react";
+import { FormEvent, KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 
 import { StatusMessage } from "@/components/StatusMessage";
 import { searchTrailsByName } from "@/lib/graphql";
+import { formatElevationM, formatLengthKm } from "@/lib/units";
 import { Trail } from "@/types";
 
 export function SearchBar() {
@@ -14,13 +15,16 @@ export function SearchBar() {
     "Start typing a trail name; suggestions appear as you type."
   );
   const [loading, setLoading] = useState(false);
+  const [suggestLoading, setSuggestLoading] = useState(false);
   const [suggestions, setSuggestions] = useState<Trail[]>([]);
+  const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const suggestRequestRef = useRef(0);
   const [isDropdownOpen, setIsDropdownOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState<number>(-1);
   const router = useRouter();
   const hasTypedQuery = query.trim().length > 0;
   const listboxId = "trail-search-suggestions";
-  const listboxVisible = isDropdownOpen && hasTypedQuery && suggestions.length > 0;
+  const listboxVisible = isDropdownOpen && hasTypedQuery && (suggestions.length > 0 || suggestLoading);
   const statusId = "trail-search-status";
   const errorId = "trail-search-error";
   const activeTrail = useMemo(() => {
@@ -81,29 +85,66 @@ export function SearchBar() {
     }
   }
 
-  async function onQueryChange(value: string) {
+  useEffect(() => {
+    return () => {
+      if (debounceRef.current) {
+        clearTimeout(debounceRef.current);
+      }
+    };
+  }, []);
+
+  function onQueryChange(value: string) {
     setQuery(value);
     setError(null);
     setStatus(null);
 
+    if (debounceRef.current) {
+      clearTimeout(debounceRef.current);
+    }
+
     if (!value.trim()) {
+      setSuggestLoading(false);
       setSuggestions([]);
       closeDropdown();
       return;
     }
 
-    try {
-      const hits = await searchTrailsByName(value);
-      setSuggestions(hits);
-      setActiveIndex(hits.length ? 0 : -1);
-      setIsDropdownOpen(Boolean(hits.length));
-    } catch {
-      setSuggestions([]);
-      closeDropdown();
-    }
+    setIsDropdownOpen(true);
+    setSuggestLoading(true);
+    const requestId = ++suggestRequestRef.current;
+
+    debounceRef.current = setTimeout(() => {
+      void (async () => {
+        try {
+          const hits = await searchTrailsByName(value);
+          if (requestId !== suggestRequestRef.current) {
+            return;
+          }
+          setSuggestions(hits);
+          setActiveIndex(hits.length ? 0 : -1);
+          setIsDropdownOpen(Boolean(hits.length));
+        } catch {
+          if (requestId !== suggestRequestRef.current) {
+            return;
+          }
+          setSuggestions([]);
+          closeDropdown();
+        } finally {
+          if (requestId === suggestRequestRef.current) {
+            setSuggestLoading(false);
+          }
+        }
+      })();
+    }, 300);
   }
 
   function onInputKeyDown(event: KeyboardEvent<HTMLInputElement>) {
+    if (event.key === "Escape" && (isDropdownOpen || suggestions.length > 0)) {
+      event.preventDefault();
+      closeDropdown();
+      return;
+    }
+
     if (!isDropdownOpen || !suggestions.length) {
       if (event.key === "ArrowDown" && suggestions.length) {
         event.preventDefault();
@@ -133,10 +174,6 @@ export function SearchBar() {
       return;
     }
 
-    if (event.key === "Escape") {
-      event.preventDefault();
-      closeDropdown();
-    }
   }
 
   const describedBy = [error && errorId, status && statusId].filter(Boolean).join(" ") || undefined;
@@ -168,7 +205,7 @@ export function SearchBar() {
             aria-controls={listboxVisible ? listboxId : undefined}
             aria-activedescendant={listboxVisible && activeTrail ? `trail-option-${activeTrail.id}` : undefined}
             aria-labelledby="trail-search-label"
-            aria-busy={loading}
+            aria-busy={loading || suggestLoading}
             aria-invalid={Boolean(error)}
             aria-describedby={describedBy}
             autoComplete="off"
@@ -180,8 +217,15 @@ export function SearchBar() {
               id={listboxId}
               role="listbox"
               aria-label="Matching trails"
+              aria-busy={suggestLoading}
               className="absolute left-0 right-0 top-full z-10 mt-1 max-h-64 overflow-y-auto rounded-md border border-borderSubtle bg-surface p-1 shadow-floating"
             >
+              {suggestLoading && !suggestions.length ? (
+                <li className="rounded px-3 py-3 text-sm text-[#5c6766]" role="presentation">
+                  <p className="font-medium">Searching...</p>
+                  <div className="mt-2 h-4 w-3/4 animate-pulse rounded bg-appText/10" aria-hidden />
+                </li>
+              ) : null}
               {suggestions.map((trail, index) => {
                 const isActive = index === activeIndex;
                 return (
@@ -201,8 +245,13 @@ export function SearchBar() {
                     <p className="font-medium">{trail.name}</p>
                     <p className={`text-xs ${isActive ? "text-[#f0f5d4]" : "text-[#5c6766]"}`}>
                       {trail.region}
-                      {trail.location?.city ? ` - ${trail.location.city}` : ""}
+                      {trail.location?.city ? ` · ${trail.location.city}` : ""}
                       {trail.location?.state_code ? `, ${trail.location.state_code}` : ""}
+                    </p>
+                    <p className={`mt-1 text-xs ${isActive ? "text-[#d8e2c8]" : "text-[#5c6766]"}`}>
+                      {(trail.length_km > 0 ? formatLengthKm(trail.length_km) : "Length n/a") +
+                        ` · ${trail.difficulty}` +
+                        (trail.elevation_gain_m > 0 ? ` · ${formatElevationM(trail.elevation_gain_m)} gain` : "")}
                     </p>
                   </li>
                 );
